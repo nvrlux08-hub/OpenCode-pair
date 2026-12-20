@@ -7,6 +7,10 @@
 #   OPENCODE_API_KEY   OpenCode Console key (Zen/Go). In Actions/Codespaces
 #                      provide it as a secret, never commit it.
 # Optional env:
+#   TS_AUTHKEY         Tailscale auth key (reusable + ephemeral). If set, the
+#                      runner joins your tailnet as "opencode-session" and the
+#                      server is reachable privately at its 100.x address —
+#                      no public tunnel. Phone needs the Tailscale app on.
 #   OPENCODE_PASSWORD  Server password. Generated if unset (printed once in
 #                      the pairing summary; treat it like a key).
 #   OPENCODE_PORT      Default 4096.
@@ -42,12 +46,17 @@ export OPENCODE_PASSWORD
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
   echo "::add-mask::$OPENCODE_PASSWORD"
   echo "::add-mask::$OPENCODE_API_KEY"
+  [ -n "${TS_AUTHKEY:-}" ] && echo "::add-mask::$TS_AUTHKEY"
 fi
+USE_TS=0
+[ -n "${TS_AUTHKEY:-}" ] && USE_TS=1
+BIND_HOST="127.0.0.1"
+[ "$USE_TS" = "1" ] && BIND_HOST="0.0.0.0"
 
 # --- start the server (shared service for pairing, serve as fallback) --------
 PAIRING_OK=0
 if opencode service --help >/dev/null 2>&1; then
-  opencode service set hostname 127.0.0.1 || true
+  opencode service set hostname "$BIND_HOST" || true
   opencode service set port "$PORT" || true
   opencode service set password "$OPENCODE_PASSWORD" || true
   opencode service start || true
@@ -64,7 +73,7 @@ done
 if [ "$code" != "200" ] && [ "$code" != "401" ]; then
   echo "Shared service did not come up; falling back to 'opencode serve' (manual URL+password connect, no pairing)."
   PAIRING_OK=0
-  nohup opencode serve --hostname 127.0.0.1 --port "$PORT" >opencode-serve.log 2>&1 &
+  nohup opencode serve --hostname "$BIND_HOST" --port "$PORT" >opencode-serve.log 2>&1 &
   for _ in $(seq 1 30); do
     code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/info" || true)"
     if [ "$code" = "200" ] || [ "$code" = "401" ]; then break; fi
@@ -73,32 +82,52 @@ if [ "$code" != "200" ] && [ "$code" != "401" ]; then
 fi
 echo "OpenCode API on 127.0.0.1:$PORT (HTTP $code)"
 
-# --- tunnel -------------------------------------------------------------------
-if ! command -v cloudflared >/dev/null 2>&1; then
-  echo "Installing cloudflared..."
-  curl -fsSL -o /tmp/cloudflared \
-    https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
-  chmod +x /tmp/cloudflared
-  CLOUDFLARED=/tmp/cloudflared
-else
-  CLOUDFLARED="$(command -v cloudflared)"
-fi
-
-"$CLOUDFLARED" tunnel --url "http://127.0.0.1:$PORT" >cloudflared.log 2>&1 &
-TUNNEL_PID=$!
-
+# --- reachability: Tailscale (private) or Cloudflare tunnel (public URL) -----
 TUNNEL_URL=""
-for _ in $(seq 1 30); do
-  TUNNEL_URL="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cloudflared.log | head -1 || true)"
-  [ -n "$TUNNEL_URL" ] && break
-  sleep 2
-done
-if [ -z "$TUNNEL_URL" ]; then
-  echo "ERROR: tunnel did not start. Log:" >&2
-  tail -20 cloudflared.log >&2 || true
-  exit 1
+TUNNEL_PID=""
+if [ "$USE_TS" = "1" ]; then
+  echo "Joining tailnet as opencode-session..."
+  if ! command -v tailscale >/dev/null 2>&1; then
+    curl -fsSL https://tailscale.com/install.sh | sh
+  fi
+  sudo tailscaled --state=/tmp/tailscaled.state >/tmp/tailscaled.log 2>&1 &
+  sleep 3
+  if sudo tailscale up --authkey="$TS_AUTHKEY" --hostname=opencode-session --accept-dns=false; then
+    TS_IP="$(tailscale ip -4 2>/dev/null | head -1 || true)"
+    if [ -n "$TS_IP" ]; then
+      TUNNEL_URL="http://$TS_IP:$PORT"
+      echo "Tailscale address: $TUNNEL_URL (phone must have Tailscale VPN on, same account)"
+    fi
+  else
+    echo "Tailscale join failed; falling back to Cloudflare tunnel." >&2
+    tail -5 /tmp/tailscaled.log >&2 || true
+  fi
 fi
-echo "Tunnel: $TUNNEL_URL"
+
+if [ -z "$TUNNEL_URL" ]; then
+  if ! command -v cloudflared >/dev/null 2>&1; then
+    echo "Installing cloudflared..."
+    curl -fsSL -o /tmp/cloudflared \
+      https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+    chmod +x /tmp/cloudflared
+    CLOUDFLARED=/tmp/cloudflared
+  else
+    CLOUDFLARED="$(command -v cloudflared)"
+  fi
+  "$CLOUDFLARED" tunnel --url "http://127.0.0.1:$PORT" >cloudflared.log 2>&1 &
+  TUNNEL_PID=$!
+  for _ in $(seq 1 30); do
+    TUNNEL_URL="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cloudflared.log | head -1 || true)"
+    [ -n "$TUNNEL_URL" ] && break
+    sleep 2
+  done
+  if [ -z "$TUNNEL_URL" ]; then
+    echo "ERROR: tunnel did not start. Log:" >&2
+    tail -20 cloudflared.log >&2 || true
+    exit 1
+  fi
+  echo "Tunnel: $TUNNEL_URL"
+fi
 
 # --- pairing link -------------------------------------------------------------
 PAIR_LINK=""
@@ -144,7 +173,7 @@ echo "Session live for $SESSION_MINUTES minutes. Cancel the workflow / stop the 
 END=$(( $(date +%s) + SESSION_MINUTES * 60 ))
 NEXT_PAIR=$(( $(date +%s) + 240 ))
 while [ "$(date +%s)" -lt "$END" ]; do
-  if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+  if [ -n "$TUNNEL_PID" ] && ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
     echo "Tunnel died; ending session." >&2
     exit 1
   fi
