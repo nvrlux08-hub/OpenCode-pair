@@ -1,0 +1,43 @@
+name: OpenCode session
+
+# Manual, time-boxed dev session: installs OpenCode on the runner, logs in
+# with your OpenCode key (secret), starts the server, and prints a pairing
+# link in the run summary for the iOS app.
+#
+# PRIVATE REPO ONLY: the summary contains the pairing link + password.
+# Anyone with them can drive the agent and spend your OpenCode balance.
+# Use it to work on THIS repository's project. GitHub's terms restrict
+# hosted runners to activity related to the repo's software; using Actions
+# as a general always-on server/chat host can get the account restricted.
+# For regular use prefer Codespaces (see .devcontainer + README).
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Session length in minutes (max 350)"
+        required: true
+        default: "120"
+        type: string
+
+permissions:
+  contents: write # lets the agent commit its work back to this repo
+
+concurrency:
+  group: opencode-session
+  cancel-in-progress: false
+
+jobs:
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start OpenCode session
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_PASSWORD: ${{ secrets.OPENCODE_PASSWORD }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          SESSION_MINUTES: ${{ inputs.minutes }}
+        run: bash scripts/start-opencode.sh
