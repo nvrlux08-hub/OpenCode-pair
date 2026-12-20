@@ -135,14 +135,30 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   cat session-info.md >> "$GITHUB_STEP_SUMMARY"
 fi
 
-# --- keep alive ---------------------------------------------------------------
+# --- keep alive, refreshing the pairing link ----------------------------------
+# Pairing codes are one-time and expire in ~5 minutes, and finding the link
+# in the Actions log can take longer than that. So generate a FRESH link
+# every 4 minutes and always use the newest one printed. (Manual connect
+# with Server URL + username + password above never expires.)
 echo "Session live for $SESSION_MINUTES minutes. Cancel the workflow / stop the codespace to end it early."
 END=$(( $(date +%s) + SESSION_MINUTES * 60 ))
+NEXT_PAIR=$(( $(date +%s) + 240 ))
 while [ "$(date +%s)" -lt "$END" ]; do
   if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
     echo "Tunnel died; ending session." >&2
     exit 1
   fi
-  sleep 30
+  if [ "$PAIRING_OK" = "1" ] && [ "$(date +%s)" -ge "$NEXT_PAIR" ]; then
+    FRESH_LINK="$(opencode pair --url "$TUNNEL_URL" 2>/dev/null | grep -oE 'https://[^[:space:]]+' | head -1 || true)"
+    if [ -n "$FRESH_LINK" ]; then
+      echo "Fresh pairing link ($(date -u +%H:%M:%S) UTC, use within ~5 minutes): $FRESH_LINK"
+      if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "**Fresh pairing link ($(date -u +%H:%M:%S) UTC):** $FRESH_LINK" >> "$GITHUB_STEP_SUMMARY"
+      fi
+    fi
+    NEXT_PAIR=$(( $(date +%s) + 240 ))
+  fi
+  sleep 15
 done
 echo "Session time up."
