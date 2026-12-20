@@ -44,7 +44,9 @@ fi
 export OPENCODE_PASSWORD
 # Keep the password and key out of CI logs.
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  echo "::add-mask::$OPENCODE_PASSWORD"
+  # NOTE: do NOT mask the generated session password — masking also redacts
+  # it from the run summary, and the user needs to read it there to connect.
+  # This is a private repo; the summary/log are private. Real secrets stay masked.
   echo "::add-mask::$OPENCODE_API_KEY"
   [ -n "${TS_AUTHKEY:-}" ] && echo "::add-mask::$TS_AUTHKEY"
 fi
@@ -132,7 +134,9 @@ fi
 # --- pairing link -------------------------------------------------------------
 PAIR_LINK=""
 if [ "$PAIRING_OK" = "1" ]; then
-  PAIR_LINK="$(opencode pair --url "$TUNNEL_URL" 2>/dev/null | grep -oE 'https://[^[:space:]]+' | head -1 || true)"
+  PAIR_OUT="$(opencode pair --url "$TUNNEL_URL" 2>&1 || true)"
+  PAIR_LINK="$(printf '%s' "$PAIR_OUT" | grep -oE 'https://[^[:space:]]+' | head -1 || true)"
+  [ -z "$PAIR_LINK" ] && echo "Pairing link generation said: $PAIR_OUT"
 fi
 
 # --- publish connection info --------------------------------------------------
