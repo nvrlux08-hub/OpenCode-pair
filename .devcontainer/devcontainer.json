@@ -1,0 +1,1 @@
+{"customizations":{"vscode":{"extensions":[]}},"forwardPorts":[4096],"hostRequirements":{"cpus":2},"image":"mcr.microsoft.com/devcontainers/base:ubuntu","name":"OpenCode session","portsAttributes":{"4096":{"label":"OpenCode server","visibility":"private"}},"postCreateCommand":"curl -fsSL https://opencode.ai/v2/install | bash"}
