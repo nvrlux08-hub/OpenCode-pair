@@ -96,7 +96,17 @@ if [ "$USE_TS" = "1" ]; then
   sleep 3
   if sudo tailscale up --authkey="$TS_AUTHKEY" --hostname=opencode-session --accept-dns=false; then
     TS_IP="$(tailscale ip -4 2>/dev/null | head -1 || true)"
-    if [ -n "$TS_IP" ]; then
+    # Tailscale Serve gives a real https://<name>.<tailnet>.ts.net address
+    # (valid cert, tailnet-only). The official OpenCode app only accepts
+    # https pairing links, and 'opencode pair' needs an https URL too.
+    # Requires MagicDNS + HTTPS certificates enabled in the Tailscale admin.
+    TS_DNS="$(tailscale status --json 2>/dev/null | grep -oE '"DNSName": *"[^"]+"' | head -1 | sed 's/.*: *"//; s/"$//; s/\.$//' || true)"
+    if [ -n "$TS_DNS" ] && sudo tailscale serve --bg --https=443 "http://127.0.0.1:$PORT" >/tmp/ts-serve.log 2>&1; then
+      TUNNEL_URL="https://$TS_DNS"
+      echo "Tailscale Serve address: $TUNNEL_URL (phone must have Tailscale VPN on, same account)"
+    elif [ -n "$TS_IP" ]; then
+      echo "Tailscale Serve unavailable (enable MagicDNS + HTTPS certs in Tailscale admin for pairing links); using raw address." >&2
+      tail -3 /tmp/ts-serve.log >&2 || true
       TUNNEL_URL="http://$TS_IP:$PORT"
       echo "Tailscale address: $TUNNEL_URL (phone must have Tailscale VPN on, same account)"
     fi
